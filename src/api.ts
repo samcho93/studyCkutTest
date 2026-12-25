@@ -27,6 +27,36 @@ export interface RunResult {
   error: string | null;
 }
 
+export interface TestOutput {
+  index: number;
+  passed: boolean;
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  timedOut: boolean;
+}
+
+export interface LastRun {
+  stdin: string;
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+}
+
+/** 보고서용 최신 제출 기록 (공간 버전과 같은 형태). */
+export interface Submission {
+  problemId: string;
+  code: string;
+  passedCount: number;
+  totalCount: number;
+  firstFailed: number | null;
+  allPassed: boolean;
+  submittedAt: number;
+  compileLog: string;
+  testOutputs: TestOutput[];
+  lastRun: LastRun | null;
+}
+
 export interface SubmitResult {
   passedCount: number;
   totalCount: number;
@@ -34,6 +64,13 @@ export interface SubmitResult {
   allPassed: boolean;
   compileLog: string;
   error: string | null;
+  testOutputs: TestOutput[];
+  submittedAt: number;
+}
+
+/** 저장용 출력 상한. 무한 출력 프로그램이 기록을 부풀리지 않게 자른다. */
+export function capOutput(s: string): string {
+  return s.length > 20000 ? s.slice(0, 20000) + "\n…(출력 일부 생략)" : s;
 }
 
 export interface ProgressRow {
@@ -103,12 +140,18 @@ export const api = {
     };
   },
 
-  async submitCode(args: { problemId: string; code: string }): Promise<SubmitResult> {
+  async submitCode(args: {
+    problemId: string;
+    code: string;
+    lastRun?: LastRun | null;
+  }): Promise<SubmitResult> {
+    const submittedAt = Date.now();
     const tests = TEST_HASHES[args.problemId];
     if (!tests) {
       return {
         passedCount: 0, totalCount: 0, firstFailed: null, allPassed: false,
         compileLog: "", error: "알 수 없는 문제 번호예요.",
+        testOutputs: [], submittedAt,
       };
     }
     if (!crypto?.subtle) {
@@ -116,20 +159,32 @@ export const api = {
         passedCount: 0, totalCount: tests.length, firstFailed: null,
         allPassed: false, compileLog: "",
         error: "이 환경에서는 채점 해시를 계산할 수 없어요. https 주소나 localhost에서 열어 주세요.",
+        testOutputs: [], submittedAt,
       };
     }
     let passedCount = 0;
     let firstFailed: number | null = null;
     let compileLog = "";
     let error: string | null = null;
+    const testOutputs: TestOutput[] = [];
 
     // 순차 실행 + 첫 실패에서 중단 (공간 버전과 동일).
+    // 테스트별 실제 출력은 보고서용으로 수집하되, 입력·기대 출력은 담지 않는다.
     for (let i = 0; i < tests.length; i++) {
       const test = tests[i]!;
       const stdin = test.input === "" ? "" : test.input + "\n";
       const r = await wandboxRun(args.code, stdin);
       if (r.error !== null) {
         if (r.error.includes("너무 오래")) {
+          // 시간 초과로 중단된 테스트도 실제 출력(없을 수 있음)을 기록한다.
+          testOutputs.push({
+            index: i + 1,
+            passed: false,
+            stdout: capOutput(r.stdout),
+            stderr: capOutput(r.stderr),
+            exitCode: r.exitCode,
+            timedOut: true,
+          });
           firstFailed = i + 1;
           error = "실행 시간이 너무 오래 걸려 중단됐어요. 무한 반복문이 없는지 확인해 보세요.";
         } else {
@@ -144,7 +199,17 @@ export const api = {
         break;
       }
       const hash = await sha256Hex(normalize(r.stdout));
-      if (r.exitCode !== 0 || hash !== test.hash) {
+      const passed = r.exitCode === 0 && hash === test.hash;
+      testOutputs.push({
+        index: i + 1,
+        passed,
+        stdout: capOutput(r.stdout),
+        stderr: capOutput(r.stderr),
+        exitCode: r.exitCode,
+        // Wandbox가 강제 종료한 경우(무한 반복문 등)를 시간 초과로 기록한다.
+        timedOut: /강제 종료|신호 .*로 종료/.test(r.stderr),
+      });
+      if (!passed) {
         firstFailed = i + 1;
         break;
       }
@@ -175,6 +240,8 @@ export const api = {
       allPassed,
       compileLog,
       error,
+      testOutputs,
+      submittedAt,
     };
   },
 

@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type ProgressResult, type RunResult, type SubmitResult } from "./api";
+import {
+  api,
+  type LastRun,
+  type ProgressResult,
+  type RunResult,
+  type Submission,
+  type SubmitResult,
+} from "./api";
 import { ALL_PROBLEMS, LEVELS, starterCode, type Level, type Problem } from "./problems";
 import { CodeEditor } from "./editor";
 import { ciciCheer, ciciPoint, ciciThink, ciciWave } from "./assets-data";
@@ -9,6 +16,70 @@ const LEVEL_COLOR: Record<Level, string> = {
   inter: "var(--sky)",
   adv: "var(--coral)",
 };
+
+// 보고서용 제출 기록·작성 코드·이름·학번은 이 브라우저의 localStorage에만
+// 저장한다 (공간 버전과 같은 키). 진행 기록(studyCkutTest-progress-v1)과는
+// 별도 키라 기존 기록과 충돌하지 않는다.
+const LOCAL_SUBS_KEY = "c-problem-report-submissions";
+const LOCAL_DRAFTS_KEY = "c-problem-drafts";
+const LOCAL_NAME_KEY = "c-problem-report-name";
+const LOCAL_ID_KEY = "c-problem-report-student-id";
+
+function loadLocalSubmissions(): Record<string, Submission> {
+  try {
+    const raw = localStorage.getItem(LOCAL_SUBS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, Submission> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (
+        v && typeof v === "object" &&
+        typeof (v as Submission).problemId === "string" &&
+        typeof (v as Submission).code === "string" &&
+        typeof (v as Submission).submittedAt === "number" &&
+        Array.isArray((v as Submission).testOutputs)
+      ) {
+        out[k] = v as Submission;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function loadLocalDrafts(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(LOCAL_DRAFTS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string") out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function loadLocalText(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function saveLocalText(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // 저장할 수 없는 환경에서는 화면 값만 사용한다.
+  }
+}
 
 export function App() {
   // 정적 실행본: 진행 기록은 localStorage에서 읽는다 (src/api.ts).
@@ -32,14 +103,39 @@ export function App() {
   const [stdin, setStdin] = useState("");
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [hintsOpen, setHintsOpen] = useState<Record<string, number>>({});
-  const [runResult, setRunResult] = useState<{ id: string; r: RunResult } | null>(null);
+  const [runResult, setRunResult] = useState<{
+    id: string;
+    code: string;
+    stdin: string;
+    r: RunResult;
+  } | null>(null);
   const [submitResult, setSubmitResult] = useState<{ id: string; r: SubmitResult } | null>(null);
+  const [view, setView] = useState<"main" | "report">("main");
+  const [localSubs, setLocalSubs] = useState<Record<string, Submission>>(loadLocalSubmissions);
+  const [localDrafts] = useState<Record<string, string>>(loadLocalDrafts);
+  const [studentName, setStudentName] = useState(() => loadLocalText(LOCAL_NAME_KEY));
+  const [studentId, setStudentId] = useState(() => loadLocalText(LOCAL_ID_KEY));
+  const [reportError, setReportError] = useState("");
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const selected: Problem & { level: Level } =
     ALL_PROBLEMS.find((p) => p.id === selectedId) ?? ALL_PROBLEMS[0]!;
-  const code = codes[selected.id] ?? progress.get(selected.id)?.draftCode ?? starterCode(selected);
+  const code =
+    codes[selected.id] ??
+    localDrafts[selected.id] ??
+    progress.get(selected.id)?.draftCode ??
+    starterCode(selected);
   const selectedProgress = progress.get(selected.id);
+
+  // 보고서용 제출 기록: 문제 순서로 정렬한다.
+  const submissions = useMemo(
+    () =>
+      ALL_PROBLEMS.flatMap((p) => {
+        const submission = localSubs[p.id];
+        return submission ? [{ problem: p, submission }] : [];
+      }),
+    [localSubs],
+  );
 
   const levelProblems = LEVELS.find((l) => l.key === level)?.problems ?? [];
   const topics = useMemo(
@@ -68,6 +164,13 @@ export function App() {
 
   const onCodeChange = (v: string) => {
     setCodes((prev) => ({ ...prev, [selected.id]: v }));
+    try {
+      const drafts = loadLocalDrafts();
+      drafts[selected.id] = v;
+      localStorage.setItem(LOCAL_DRAFTS_KEY, JSON.stringify(drafts));
+    } catch {
+      // 브라우저 저장이 막힌 환경에서는 진행 기록 저장만 사용한다.
+    }
     setSaveState("saving");
     if (saveTimer.current) clearTimeout(saveTimer.current);
     const id = selected.id;
@@ -85,7 +188,7 @@ export function App() {
       setActionError(false);
       api
         .runCode({ code, stdin })
-        .then((r) => setRunResult({ id: selected.id, r }))
+        .then((r) => setRunResult({ id: selected.id, code, stdin, r }))
         .catch(() => setActionError(true))
         .finally(() => setRunPending(false));
     },
@@ -93,13 +196,42 @@ export function App() {
   const submit = {
     isPending: submitPending,
     isError: actionError,
-    mutate: () => {
+    mutate: (lastRun: LastRun | null) => {
+      const problemId = selected.id;
+      const submittedCode = code;
       setSubmitPending(true);
       setActionError(false);
       api
-        .submitCode({ problemId: selected.id, code })
+        .submitCode({ problemId, code: submittedCode, lastRun })
         .then((r) => {
-          setSubmitResult({ id: selected.id, r });
+          setSubmitResult({ id: problemId, r });
+          // 채점이 실제로 수행된 제출만 보고서 기록으로 남긴다.
+          const graded =
+            r.totalCount > 0 &&
+            !(r.error && r.firstFailed === null && r.passedCount === 0 && r.testOutputs.length === 0);
+          if (graded) {
+            const record: Submission = {
+              problemId,
+              code: submittedCode,
+              passedCount: r.passedCount,
+              totalCount: r.totalCount,
+              firstFailed: r.firstFailed,
+              allPassed: r.allPassed,
+              submittedAt: r.submittedAt,
+              compileLog: r.compileLog,
+              testOutputs: r.testOutputs,
+              lastRun,
+            };
+            setLocalSubs((prev) => {
+              const next = { ...prev, [problemId]: record };
+              try {
+                localStorage.setItem(LOCAL_SUBS_KEY, JSON.stringify(next));
+              } catch {
+                // 브라우저 저장이 막힌 환경에서는 화면 기록만 사용한다.
+              }
+              return next;
+            });
+          }
           refreshProgress();
         })
         .catch(() => setActionError(true))
@@ -124,6 +256,130 @@ export function App() {
 
   const hintCount = hintsOpen[selected.id] ?? 0;
   const busy = run.isPending || submit.isPending;
+
+  if (view === "report") {
+    const passedSubmissions = submissions.filter((s) => s.submission.allPassed).length;
+    return (
+      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+        <main className="mx-auto max-w-[900px] px-3 pb-10 pt-3 print:max-w-none print:p-0 sm:px-5">
+          <section className="no-print rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-bold">보고서 출력</h1>
+              <span className="text-sm text-[var(--dim)]">
+                제출 {submissions.length}문제 · 통과 {passedSubmissions}문제
+              </span>
+              <button
+                type="button"
+                aria-label="문제로 돌아가기"
+                onClick={() => setView("main")}
+                className="ml-auto rounded-full bg-[var(--surface-alt)] px-4 py-1.5 text-sm font-semibold text-[var(--dim)]"
+              >
+                ← 문제로 돌아가기
+              </button>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="report-name" className="text-sm font-bold">
+                  이름
+                </label>
+                <input
+                  id="report-name"
+                  aria-label="이름"
+                  value={studentName}
+                  maxLength={30}
+                  onChange={(e) => {
+                    setStudentName(e.target.value);
+                    saveLocalText(LOCAL_NAME_KEY, e.target.value);
+                  }}
+                  placeholder="이름을 입력하세요"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div>
+                <label htmlFor="report-student-id" className="text-sm font-bold">
+                  학번
+                </label>
+                <input
+                  id="report-student-id"
+                  aria-label="학번"
+                  value={studentId}
+                  maxLength={30}
+                  onChange={(e) => {
+                    setStudentId(e.target.value);
+                    saveLocalText(LOCAL_ID_KEY, e.target.value);
+                  }}
+                  placeholder="학번을 입력하세요"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+            </div>
+
+            <h2 className="mt-5 text-sm font-bold">제출한 문제</h2>
+            <ul className="mt-1 divide-y divide-[var(--border)]" aria-label="제출한 문제 목록">
+              {submissions.map(({ problem, submission }) => (
+                <li key={problem.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+                  <span
+                    className="rounded-full px-2 py-0.5 text-xs font-bold text-white"
+                    style={{ background: LEVEL_COLOR[problem.level] }}
+                  >
+                    {LEVELS.find((l) => l.key === problem.level)?.label}
+                  </span>
+                  <span className="font-semibold">
+                    {problem.id} · {problem.title}
+                  </span>
+                  <span className="ml-auto text-[var(--dim)]">
+                    테스트 {submission.passedCount}/{submission.totalCount} 통과
+                  </span>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-xs font-bold text-white"
+                    style={{
+                      background: submission.allPassed ? "var(--accent)" : "var(--coral)",
+                    }}
+                  >
+                    {submission.allPassed ? "통과" : "미통과"}
+                  </span>
+                </li>
+              ))}
+              {submissions.length === 0 && (
+                <li className="py-4 text-sm text-[var(--dim)]">
+                  아직 제출한 문제가 없어요. 문제를 풀고 '제출 채점'을 먼저 실행해 주세요.
+                </li>
+              )}
+            </ul>
+
+            {reportError && (
+              <p className="mt-3 text-sm font-semibold text-[var(--coral)]" role="alert">
+                {reportError}
+              </p>
+            )}
+            <button
+              type="button"
+              aria-label="PDF로 저장하기"
+              disabled={submissions.length === 0}
+              onClick={() => {
+                if (!studentName.trim() || !studentId.trim()) {
+                  setReportError("이름과 학번을 입력해 주세요.");
+                  return;
+                }
+                setReportError("");
+                window.print();
+              }}
+              className="mt-4 w-full rounded-xl bg-[var(--coral)] py-3 font-bold text-white disabled:opacity-50"
+            >
+              PDF로 저장하기
+            </button>
+            <p className="mt-2 text-center text-xs text-[var(--dim)]">
+              인쇄 대화상자가 열리면 대상(프린터)에서 'PDF로 저장'을 선택하세요.
+            </p>
+          </section>
+
+          <p className="no-print mb-2 mt-5 text-sm font-bold text-[var(--dim)]">인쇄 미리보기</p>
+          <ReportDocument name={studentName} studentId={studentId} items={submissions} />
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
@@ -168,7 +424,17 @@ export function App() {
               </button>
             );
           })}
-          <div className="ml-auto hidden items-center gap-2 sm:flex">
+          {submissions.length > 0 && (
+            <button
+              type="button"
+              aria-label={`보고서 출력, 제출한 문제 ${submissions.length}개`}
+              onClick={() => setView("report")}
+              className="ml-auto rounded-2xl bg-[var(--coral)] px-4 py-2.5 font-bold text-white"
+            >
+              보고서 출력 ({submissions.length}문제)
+            </button>
+          )}
+          <div className={`${submissions.length > 0 ? "" : "ml-auto "}hidden items-center gap-2 sm:flex`}>
             <img src={ciciWave} alt="안내 고양이 씨씨" className="h-11 w-11 object-contain" />
             <p className="max-w-[220px] text-sm leading-snug text-[var(--dim)]">
               문제를 골라 코드를 쓰고, 실행해 보고, 제출하면 채점해 줄게!
@@ -431,7 +697,22 @@ export function App() {
                   type="button"
                   aria-label="제출하고 채점받기"
                   disabled={busy}
-                  onClick={() => submit.mutate()}
+                  onClick={() =>
+                    submit.mutate(
+                      // 제출 코드와 같은 코드로 실행한 마지막 실행만 함께 저장한다.
+                      runResult &&
+                        runResult.id === selected.id &&
+                        runResult.code === code &&
+                        runResult.r.didExecute
+                        ? {
+                            stdin: runResult.stdin,
+                            stdout: runResult.r.stdout.slice(0, 30000),
+                            stderr: runResult.r.stderr.slice(0, 10000),
+                            exitCode: runResult.r.exitCode,
+                          }
+                        : null,
+                    )
+                  }
                   className="flex-1 rounded-xl bg-[var(--coral)] py-2.5 font-bold text-white disabled:opacity-50"
                 >
                   {submit.isPending ? "채점 중…" : "제출 채점"}
@@ -549,5 +830,226 @@ function RunPanel({ r }: { r: RunResult }) {
         </>
       )}
     </div>
+  );
+}
+
+// ---- 보고서 인쇄 문서 ----
+// 화면에서는 미리보기로, 인쇄 시에는 이 문서만 출력된다(theme.css의 @media print).
+// '정답 풀이'는 학생 본인이 제출한 코드이며, 모범 답안과 숨은 테스트 기대
+// 출력은 포함하지 않는다.
+
+function fmtDateTime(ms: number): string {
+  return new Intl.DateTimeFormat("ko-KR", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(ms));
+}
+
+function ReportPre({ text, empty }: { text: string; empty: string }) {
+  return (
+    <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-[#d8dee2] bg-[#f6f8f9] p-3 font-mono text-[12.5px] leading-5 text-[#1c2428]">
+      {text === "" ? empty : text}
+    </pre>
+  );
+}
+
+function ReportHeading({ children }: { children: string }) {
+  return <h3 className="mb-1 mt-5 text-[15px] font-bold text-[#0f766e]">{children}</h3>;
+}
+
+function ReportDocument({
+  name,
+  studentId,
+  items,
+}: {
+  name: string;
+  studentId: string;
+  items: { problem: Problem & { level: Level }; submission: Submission }[];
+}) {
+  const passedCount = items.filter((i) => i.submission.allPassed).length;
+  const today = new Intl.DateTimeFormat("ko-KR", { dateStyle: "long" }).format(new Date());
+  const cell = "border border-[#c9d4d9] px-2 py-1.5 text-left align-top";
+  return (
+    <article className="report-doc mx-auto max-w-[820px] rounded-2xl border border-[var(--border)] bg-white p-6 text-[#1c2428] shadow-sm sm:p-10">
+      {/* 첫 장: 제목·이름·학번·요약 */}
+      <section className="report-cover">
+        <h1 className="text-center text-2xl font-bold">C언어 문제 풀이 보고서</h1>
+        <table className="mt-8 w-full border-collapse text-sm">
+          <tbody>
+            <tr>
+              <th className={`${cell} w-28 bg-[#eef4f3]`}>이름</th>
+              <td className={cell}>{name.trim() || "(미입력)"}</td>
+              <th className={`${cell} w-28 bg-[#eef4f3]`}>학번</th>
+              <td className={cell}>{studentId.trim() || "(미입력)"}</td>
+            </tr>
+            <tr>
+              <th className={`${cell} bg-[#eef4f3]`}>출력 날짜</th>
+              <td className={cell}>{today}</td>
+              <th className={`${cell} bg-[#eef4f3]`}>제출 / 통과</th>
+              <td className={cell}>
+                {items.length}문제 제출 · {passedCount}문제 통과
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h2 className="mb-2 mt-8 text-base font-bold">제출 문제 요약</h2>
+        <table className="w-full border-collapse text-sm">
+          <thead>
+            <tr className="bg-[#eef4f3]">
+              <th className={cell}>번호</th>
+              <th className={cell}>단계</th>
+              <th className={cell}>문제</th>
+              <th className={cell}>채점 결과</th>
+              <th className={cell}>제출 시각</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map(({ problem, submission }, i) => (
+              <tr key={problem.id}>
+                <td className={cell}>{i + 1}</td>
+                <td className={cell}>{LEVELS.find((l) => l.key === problem.level)?.label}</td>
+                <td className={cell}>
+                  {problem.id} · {problem.title}
+                </td>
+                <td className={cell}>
+                  테스트 {submission.passedCount}/{submission.totalCount} 통과
+                  {submission.allPassed ? " (통과)" : " (미통과)"}
+                </td>
+                <td className={cell}>{fmtDateTime(submission.submittedAt)}</td>
+              </tr>
+            ))}
+            {items.length === 0 && (
+              <tr>
+                <td className={cell} colSpan={5}>
+                  제출한 문제가 없습니다.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </section>
+
+      {/* 문제별 섹션: 인쇄 시 문제마다 새 페이지 */}
+      {items.map(({ problem, submission }) => (
+        <section
+          key={problem.id}
+          className="report-problem mt-10 border-t-2 border-[#0f766e] pt-6"
+        >
+          <p className="text-xs font-bold text-[#0f766e]">
+            {LEVELS.find((l) => l.key === problem.level)?.label} · {problem.tags.join(" · ")}
+          </p>
+          <h2 className="mt-1 text-xl font-bold">
+            {problem.id} · {problem.title}
+          </h2>
+          <p className="mt-1 text-sm text-[#55636a]">
+            제출 시각 {fmtDateTime(submission.submittedAt)} · 채점 결과 테스트{" "}
+            {submission.passedCount}/{submission.totalCount} 통과 ·{" "}
+            {submission.allPassed ? "통과" : "미통과"}
+            {!submission.allPassed && submission.firstFailed !== null
+              ? ` (${submission.firstFailed}번 테스트에서 실패)`
+              : ""}
+          </p>
+
+          <ReportHeading>문제</ReportHeading>
+          <p className="whitespace-pre-line text-sm leading-relaxed">{problem.desc}</p>
+          <ReportHeading>입력 형식</ReportHeading>
+          <p className="whitespace-pre-line text-sm leading-relaxed">{problem.input}</p>
+          <ReportHeading>출력 형식</ReportHeading>
+          <p className="whitespace-pre-line text-sm leading-relaxed">{problem.output}</p>
+          <ReportHeading>제한 조건</ReportHeading>
+          <p className="whitespace-pre-line text-sm leading-relaxed">{problem.constraints}</p>
+
+          {problem.examples.map((ex, i) => (
+            <div key={i}>
+              <ReportHeading>
+                {problem.examples.length > 1 ? `예제 ${i + 1}` : "예제"}
+              </ReportHeading>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <p className="mb-1 text-xs font-bold text-[#55636a]">예제 입력</p>
+                  <ReportPre text={ex.input} empty="(입력 없음)" />
+                </div>
+                <div>
+                  <p className="mb-1 text-xs font-bold text-[#55636a]">예제 출력</p>
+                  <ReportPre text={ex.output} empty="(출력 없음)" />
+                </div>
+              </div>
+            </div>
+          ))}
+
+          <ReportHeading>정답 풀이 (제출한 코드)</ReportHeading>
+          <ReportPre text={submission.code} empty="(코드 없음)" />
+
+          <ReportHeading>실행 결과</ReportHeading>
+          <p className="text-sm leading-relaxed">
+            채점 테스트 {submission.passedCount}/{submission.totalCount} 통과 ·{" "}
+            {submission.allPassed ? "통과" : "미통과"}
+          </p>
+          {submission.compileLog && (
+            <div className="mt-2">
+              <p className="mb-1 text-xs font-bold text-[#b3401f]">컴파일 메시지</p>
+              <ReportPre text={submission.compileLog} empty="" />
+            </div>
+          )}
+          {submission.testOutputs.map((t) => (
+            <div key={t.index} className="mt-3">
+              <p className="mb-1 text-sm font-bold">
+                테스트 {t.index} — {t.passed ? "통과" : "실패"}
+                {t.timedOut ? " (실행 시간 초과)" : ""}
+                {t.exitCode !== null && t.exitCode !== 0 ? ` · 종료 코드 ${t.exitCode}` : ""}
+              </p>
+              <p className="mb-1 text-xs font-bold text-[#55636a]">실제 출력</p>
+              <ReportPre text={t.stdout} empty="(출력 없음)" />
+              {t.stderr.trim() !== "" && (
+                <div className="mt-1">
+                  <p className="mb-1 text-xs font-bold text-[#b3401f]">표준 오류</p>
+                  <ReportPre text={t.stderr} empty="" />
+                </div>
+              )}
+            </div>
+          ))}
+          {submission.testOutputs.length === 0 && !submission.compileLog && (
+            <p className="mt-2 text-sm text-[#55636a]">기록된 테스트 출력이 없습니다.</p>
+          )}
+          {!submission.allPassed && submission.testOutputs.length > 0 && (
+            <p className="mt-2 text-xs text-[#55636a]">
+              채점은 첫 번째로 실패한 테스트에서 중단되어, 이후 테스트의 출력은 기록되지
+              않았습니다.
+            </p>
+          )}
+
+          {submission.lastRun && (
+            <div className="mt-4">
+              <p className="mb-1 text-sm font-bold">마지막 실행 (제출 전 실행 버튼)</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <p className="mb-1 text-xs font-bold text-[#55636a]">표준 입력</p>
+                  <ReportPre text={submission.lastRun.stdin} empty="(입력 없음)" />
+                </div>
+                <div>
+                  <p className="mb-1 text-xs font-bold text-[#55636a]">
+                    출력
+                    {submission.lastRun.exitCode !== null
+                      ? ` · 종료 코드 ${submission.lastRun.exitCode}`
+                      : ""}
+                  </p>
+                  <ReportPre text={submission.lastRun.stdout} empty="(출력 없음)" />
+                </div>
+              </div>
+              {submission.lastRun.stderr.trim() !== "" && (
+                <div className="mt-1">
+                  <p className="mb-1 text-xs font-bold text-[#b3401f]">표준 오류</p>
+                  <ReportPre text={submission.lastRun.stderr} empty="" />
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      ))}
+    </article>
   );
 }

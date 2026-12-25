@@ -80,3 +80,40 @@
 .tok-com { color: #7d97a3; font-style: italic; }
 .tok-pre { color: #c3a6ff; }
 .tok-fn { color: #8ecdf0; }
+
+/* 보고서 인쇄: 보고서 문서(.report-doc)만 출력하고, 문제마다 새 페이지에서 시작.
+   'PDF로 저장하기'는 window.print()로 인쇄 대화상자를 열어 PDF 저장을 선택하게 한다. */
+@media print {
+  @page {
+    margin: 14mm;
+  }
+  body {
+    background: #fff !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .report-doc {
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    max-width: none !important;
+    padding: 0 !important;
+  }
+  .report-problem {
+    break-before: page;
+    border-top: none !important;
+    margin-top: 0 !important;
+    padding-top: 0 !important;
+  }
+  .report-doc pre {
+    overflow: visible !important;
+  }
+  .report-doc h2,
+  .report-doc h3 {
+    break-after: avoid;
+  }
+  .report-doc tr {
+    break-inside: avoid;
+  }
+}
