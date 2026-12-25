@@ -1,0 +1,82 @@
+@import "tailwindcss";
+@source "./";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --font-sans: "Pretendard", -apple-system, BlinkMacSystemFont, "Malgun Gothic",
+    "Apple SD Gothic Neo", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
+    "Malgun Gothic", monospace;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #fdf6ec;
+  --surface: #fffdf8;
+  --surface-alt: #f7ecd9;
+  --text: #263238;
+  --dim: #6d7a80;
+  --border: #ead9bf;
+  --accent: #0f766e;
+  --on-accent: #ffffff;
+  --coral: #e85d3d;
+  --mustard: #b97f10;
+  --sky: #2f7fb8;
+  --code-bg: #17252b;
+  --code-text: #e8f1f2;
+  --radius: 16px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12201f;
+    --surface: #1a2c2a;
+    --surface-alt: #223936;
+    --text: #f2ead9;
+    --dim: #a8b8b2;
+    --border: #33504b;
+    --accent: #2dd4bf;
+    --on-accent: #042f2e;
+    --coral: #ff8a6b;
+    --mustard: #f2b33d;
+    --sky: #6fc3ee;
+    --code-bg: #0d1a1e;
+    --code-text: #e8f1f2;
+  }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+  body {
+    font-family: var(--font-sans);
+  }
+}
+
+/* 코드 에디터 문법 강조 색상 (짙은 코드 패널 위) */
+.tok-kw { color: #7ee0d2; }
+.tok-type { color: #ffd479; }
+.tok-str { color: #ffb59e; }
+.tok-num { color: #a5d6a7; }
+.tok-com { color: #7d97a3; font-style: italic; }
+.tok-pre { color: #c3a6ff; }
+.tok-fn { color: #8ecdf0; }
