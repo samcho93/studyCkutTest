@@ -1024,12 +1024,7 @@ function buildReportBlocks(
             {problem.id} · {problem.title}
           </h2>
           <p className="mt-1 text-sm text-[#55636a]">
-            제출 시각 {fmtDateTime(submission.submittedAt)} · 채점 결과 테스트{" "}
-            {submission.passedCount}/{submission.totalCount} 통과 ·{" "}
-            {submission.allPassed ? "통과" : "미통과"}
-            {!submission.allPassed && submission.firstFailed !== null
-              ? ` (${submission.firstFailed}번 테스트에서 실패)`
-              : ""}
+            제출 시각 {fmtDateTime(submission.submittedAt)}
           </p>
         </section>
       ),
@@ -1089,8 +1084,12 @@ function buildReportBlocks(
         <div>
           <ReportHeading>실행 결과</ReportHeading>
           <p className="text-sm leading-relaxed">
-            채점 테스트 {submission.passedCount}/{submission.totalCount} 통과 ·{" "}
-            {submission.allPassed ? "통과" : "미통과"}
+            채점 결과: {submission.allPassed ? "통과" : "미통과"} ({submission.passedCount}/
+            {submission.totalCount}
+            {!submission.allPassed && submission.firstFailed !== null
+              ? `, 첫 실패 ${submission.firstFailed}번`
+              : ""}
+            )
           </p>
         </div>
       ),
@@ -1105,58 +1104,6 @@ function buildReportBlocks(
       blocks.push(
         ...preBlocks(`${problem.id}-compile`, submission.compileLog, "", "컴파일 메시지 (계속)"),
       );
-    }
-
-    for (const t of submission.testOutputs) {
-      blocks.push({
-        key: `${problem.id}-test-${t.index}-label`,
-        keepWithNext: true,
-        node: (
-          <div className="mt-3">
-            <p className="mb-1 text-sm font-bold">
-              테스트 {t.index} — {t.passed ? "통과" : "실패"}
-              {t.timedOut ? " (실행 시간 초과)" : ""}
-              {t.exitCode !== null && t.exitCode !== 0 ? ` · 종료 코드 ${t.exitCode}` : ""}
-            </p>
-            <p className="mb-1 text-xs font-bold text-[#55636a]">실제 출력</p>
-          </div>
-        ),
-      });
-      blocks.push(
-        ...preBlocks(
-          `${problem.id}-test-${t.index}-stdout`,
-          t.stdout,
-          "(출력 없음)",
-          `테스트 ${t.index} 실제 출력 (계속)`,
-        ),
-      );
-      if (t.stderr.trim() !== "") {
-        blocks.push({
-          key: `${problem.id}-test-${t.index}-stderr-label`,
-          keepWithNext: true,
-          node: <p className="mb-1 mt-1 text-xs font-bold text-[#b3401f]">표준 오류</p>,
-        });
-        blocks.push(
-          ...preBlocks(`${problem.id}-test-${t.index}-stderr`, t.stderr, "", "표준 오류 (계속)"),
-        );
-      }
-    }
-    if (submission.testOutputs.length === 0 && !submission.compileLog) {
-      blocks.push({
-        key: `${problem.id}-no-output`,
-        node: <p className="mt-2 text-sm text-[#55636a]">기록된 테스트 출력이 없습니다.</p>,
-      });
-    }
-    if (!submission.allPassed && submission.testOutputs.length > 0) {
-      blocks.push({
-        key: `${problem.id}-stopped-note`,
-        node: (
-          <p className="mt-2 text-xs text-[#55636a]">
-            채점은 첫 번째로 실패한 테스트에서 중단되어, 이후 테스트의 출력은 기록되지
-            않았습니다.
-          </p>
-        ),
-      });
     }
 
     if (submission.lastRun) {
