@@ -31,6 +31,29 @@ const LOCAL_DRAFTS_KEY = "c-problem-drafts";
 const LOCAL_NAME_KEY = "c-problem-report-name";
 const LOCAL_ID_KEY = "c-problem-report-student-id";
 const LOCAL_SCORE_KEY = "c-problem-report-score";
+// 보고서에 포함하지 않을 문제 ID 목록. 기본값은 전체 선택(빈 목록)이라
+// 새로 제출한 문제는 자동으로 보고서에 포함된다.
+const LOCAL_EXCLUDED_KEY = "c-problem-report-excluded";
+
+function loadLocalExcluded(): string[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_EXCLUDED_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((v): v is string => typeof v === "string");
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalExcluded(ids: string[]) {
+  try {
+    localStorage.setItem(LOCAL_EXCLUDED_KEY, JSON.stringify(ids));
+  } catch {
+    // 저장할 수 없는 환경에서는 화면 값만 사용한다.
+  }
+}
 
 function loadLocalSubmissions(): Record<string, Submission> {
   try {
@@ -124,6 +147,8 @@ export function App() {
   const [studentId, setStudentId] = useState(() => loadLocalText(LOCAL_ID_KEY));
   const [studentScore, setStudentScore] = useState(() => loadLocalText(LOCAL_SCORE_KEY));
   const [reportError, setReportError] = useState("");
+  const [excludedIds, setExcludedIds] = useState<string[]>(loadLocalExcluded);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [compilerStatus, setCompilerStatus] = useState<CompilerStatus>({
     state: "loading",
     percent: null,
@@ -154,6 +179,50 @@ export function App() {
       }),
     [localSubs],
   );
+
+  // 보고서에 포함할 문제만 골라낸다 (기본 전체 선택).
+  const selectedSubmissions = useMemo(
+    () => submissions.filter((s) => !excludedIds.includes(s.problem.id)),
+    [submissions, excludedIds],
+  );
+
+  const setProblemIncluded = (problemId: string, included: boolean) => {
+    setExcludedIds((prev) => {
+      const next = included
+        ? prev.filter((id) => id !== problemId)
+        : prev.includes(problemId)
+          ? prev
+          : [...prev, problemId];
+      saveLocalExcluded(next);
+      return next;
+    });
+  };
+
+  const selectAllProblems = () => {
+    setExcludedIds([]);
+    saveLocalExcluded([]);
+  };
+
+  const deselectAllProblems = () => {
+    const next = submissions.map((s) => s.problem.id);
+    setExcludedIds(next);
+    saveLocalExcluded(next);
+  };
+
+  // 보고서 초기화: 제출 기록만 지운다. 작성 중인 코드·해결 표시·
+  // 이름·학번·점수는 그대로 남고, 다시 제출하면 새 보고서가 쌓인다.
+  const resetReport = () => {
+    setLocalSubs({});
+    setExcludedIds([]);
+    setResetConfirmOpen(false);
+    setReportError("");
+    try {
+      localStorage.removeItem(LOCAL_SUBS_KEY);
+      localStorage.removeItem(LOCAL_EXCLUDED_KEY);
+    } catch {
+      // 브라우저 저장이 막힌 환경에서는 화면 기록만 비운다.
+    }
+  };
 
   const levelProblems = LEVELS.find((l) => l.key === level)?.problems ?? [];
   const topics = useMemo(
@@ -249,6 +318,8 @@ export function App() {
               }
               return next;
             });
+            // 새로 제출한 문제는 보고서에 자동으로 포함한다.
+            setProblemIncluded(problemId, true);
           }
           refreshProgress();
         })
@@ -276,7 +347,7 @@ export function App() {
   const busy = run.isPending || submit.isPending;
 
   if (view === "report") {
-    const passedSubmissions = submissions.filter((s) => s.submission.allPassed).length;
+    const passedSubmissions = selectedSubmissions.filter((s) => s.submission.allPassed).length;
     return (
       <div className="report-page min-h-screen bg-[var(--bg)] text-[var(--text)]">
         <main className="report-main mx-auto max-w-[900px] px-3 pb-10 pt-3 sm:px-5">
@@ -284,17 +355,58 @@ export function App() {
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-xl font-bold">보고서 출력</h1>
               <span className="text-sm text-[var(--dim)]">
-                제출 {submissions.length}문제 · 통과 {passedSubmissions}문제
+                제출 {submissions.length}문제 · 선택 {selectedSubmissions.length}문제 · 통과{" "}
+                {passedSubmissions}문제
               </span>
+              <button
+                type="button"
+                aria-label="보고서 초기화"
+                disabled={submissions.length === 0}
+                onClick={() => setResetConfirmOpen(true)}
+                className="ml-auto rounded-full bg-[var(--surface-alt)] px-4 py-1.5 text-sm font-semibold text-[var(--coral)] disabled:opacity-50"
+              >
+                보고서 초기화
+              </button>
               <button
                 type="button"
                 aria-label="문제로 돌아가기"
                 onClick={() => setView("main")}
-                className="ml-auto rounded-full bg-[var(--surface-alt)] px-4 py-1.5 text-sm font-semibold text-[var(--dim)]"
+                className="rounded-full bg-[var(--surface-alt)] px-4 py-1.5 text-sm font-semibold text-[var(--dim)]"
               >
                 ← 문제로 돌아가기
               </button>
             </div>
+
+            {resetConfirmOpen && (
+              <div
+                className="mt-4 rounded-xl border border-[var(--coral)] bg-[var(--surface-alt)] p-3"
+                role="alertdialog"
+                aria-label="보고서 초기화 확인"
+              >
+                <p className="text-sm font-semibold">
+                  제출 기록을 모두 지울까요? 보고서가 비워지고, 다시 제출 채점하면 새 보고서가
+                  쌓입니다. 작성 중인 코드·해결 표시·이름·학번·점수는 그대로 남습니다.
+                </p>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    aria-label="보고서 초기화하기"
+                    onClick={resetReport}
+                    className="rounded-full bg-[var(--coral)] px-4 py-1.5 text-sm font-bold text-white"
+                  >
+                    초기화하기
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="보고서 초기화 취소"
+                    onClick={() => setResetConfirmOpen(false)}
+                    className="rounded-full bg-[var(--surface)] px-4 py-1.5 text-sm font-semibold text-[var(--dim)]"
+                  >
+                    취소
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="mt-4 grid gap-3 sm:grid-cols-3">
               <div>
@@ -350,10 +462,41 @@ export function App() {
               </div>
             </div>
 
-            <h2 className="mt-5 text-sm font-bold">제출한 문제</h2>
+            <div className="mt-5 flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-bold">제출한 문제</h2>
+              <span className="text-xs text-[var(--dim)]">
+                보고서에 포함할 문제를 골라 주세요 ({selectedSubmissions.length}/
+                {submissions.length} 선택)
+              </span>
+              <button
+                type="button"
+                aria-label="제출한 문제 전체 선택"
+                disabled={submissions.length === 0}
+                onClick={selectAllProblems}
+                className="ml-auto rounded-full bg-[var(--surface-alt)] px-3 py-1 text-xs font-semibold text-[var(--dim)] disabled:opacity-50"
+              >
+                전체 선택
+              </button>
+              <button
+                type="button"
+                aria-label="제출한 문제 전체 해제"
+                disabled={submissions.length === 0}
+                onClick={deselectAllProblems}
+                className="rounded-full bg-[var(--surface-alt)] px-3 py-1 text-xs font-semibold text-[var(--dim)] disabled:opacity-50"
+              >
+                전체 해제
+              </button>
+            </div>
             <ul className="mt-1 divide-y divide-[var(--border)]" aria-label="제출한 문제 목록">
               {submissions.map(({ problem, submission }) => (
                 <li key={problem.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+                  <input
+                    type="checkbox"
+                    aria-label={`${problem.id} ${problem.title} 보고서에 포함`}
+                    checked={!excludedIds.includes(problem.id)}
+                    onChange={(e) => setProblemIncluded(problem.id, e.target.checked)}
+                    className="h-4 w-4 shrink-0 accent-[var(--accent)]"
+                  />
                   <span
                     className="rounded-full px-2 py-0.5 text-xs font-bold text-white"
                     style={{ background: LEVEL_COLOR[problem.level] }}
@@ -383,6 +526,11 @@ export function App() {
               )}
             </ul>
 
+            {submissions.length > 0 && selectedSubmissions.length === 0 && (
+              <p className="mt-3 text-sm font-semibold text-[var(--coral)]" role="alert">
+                보고서에 포함할 문제를 한 개 이상 선택해 주세요.
+              </p>
+            )}
             {reportError && (
               <p className="mt-3 text-sm font-semibold text-[var(--coral)]" role="alert">
                 {reportError}
@@ -391,8 +539,12 @@ export function App() {
             <button
               type="button"
               aria-label="PDF로 저장하기"
-              disabled={submissions.length === 0}
+              disabled={selectedSubmissions.length === 0}
               onClick={() => {
+                if (selectedSubmissions.length === 0) {
+                  setReportError("보고서에 포함할 문제를 한 개 이상 선택해 주세요.");
+                  return;
+                }
                 if (!studentName.trim() || !studentId.trim()) {
                   setReportError("이름과 학번을 입력해 주세요.");
                   return;
@@ -414,7 +566,7 @@ export function App() {
             name={studentName}
             studentId={studentId}
             score={studentScore}
-            items={submissions}
+            items={selectedSubmissions}
           />
         </main>
       </div>
@@ -1276,8 +1428,15 @@ function ReportDocument({
     () => buildReportBlocks(name, studentId, score, items),
     [name, studentId, score, items],
   );
-  // 측정 전 초기 배치: 문제마다 새 시트 (측정 후 실제 높이로 다시 나눈다).
-  const [sheets, setSheets] = useState<number[][]>(() => packReportSheets(blocks, blocks.map(() => 0)));
+  // 블록 높이 실측값을 상태로 두고 시트 배치는 렌더링 때 계산한다.
+  // 문제 선택·초기화로 블록 수가 바뀌어도 이전 배치의 인덱스가 남아
+  // 범위를 벗어나지 않는다. 측정 전에는 높이 0으로 배치하고, 측정 후
+  // 실제 높이로 다시 나눈다.
+  const [blockHeights, setBlockHeights] = useState<number[]>([]);
+  const sheets = useMemo(
+    () => packReportSheets(blocks, blocks.map((_, i) => blockHeights[i] ?? 0)),
+    [blocks, blockHeights],
+  );
   const measurerRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
@@ -1289,8 +1448,9 @@ function ReportDocument({
         return el ? el.getBoundingClientRect().height : 0;
       });
       if (!heights.some((h) => h > 0)) return;
-      const next = packReportSheets(blocks, heights);
-      setSheets((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+      setBlockHeights((prev) =>
+        JSON.stringify(prev) === JSON.stringify(heights) ? prev : heights,
+      );
     };
     measure();
     let cancelled = false;
