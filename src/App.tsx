@@ -149,6 +149,7 @@ export function App() {
   const [reportError, setReportError] = useState("");
   const [excludedIds, setExcludedIds] = useState<string[]>(loadLocalExcluded);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [saveNoticeOpen, setSaveNoticeOpen] = useState(false);
   const [compilerStatus, setCompilerStatus] = useState<CompilerStatus>({
     state: "loading",
     percent: null,
@@ -550,7 +551,7 @@ export function App() {
                   return;
                 }
                 setReportError("");
-                window.print();
+                setSaveNoticeOpen(true);
               }}
               className="mt-4 w-full rounded-xl bg-[var(--coral)] py-3 font-bold text-white disabled:opacity-50"
             >
@@ -560,6 +561,52 @@ export function App() {
               인쇄 대화상자가 열리면 대상(프린터)에서 'PDF로 저장'을 선택하세요.
             </p>
           </section>
+
+          {saveNoticeOpen && (
+            <div
+              className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+              role="presentation"
+              onClick={() => setSaveNoticeOpen(false)}
+            >
+              <div
+                role="alertdialog"
+                aria-modal="true"
+                aria-label="PDF 저장 안내"
+                className="w-full max-w-md rounded-2xl bg-[var(--surface)] p-5 shadow-xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h2 className="text-lg font-bold">PDF 저장 안내</h2>
+                <p className="mt-3 text-sm leading-relaxed">
+                  인쇄 대상에서 반드시 "PDF로 저장"을 선택해 주세요. 한컴 PDF 등 다른
+                  프린터로 저장하면 글자가 그림으로 변환돼 채점 프로그램이 이름·학번을 읽을 수
+                  없습니다.
+                </p>
+                <div className="mt-5 flex gap-2">
+                  <button
+                    type="button"
+                    aria-label="확인하고 저장하기"
+                    autoFocus
+                    onClick={() => {
+                      setSaveNoticeOpen(false);
+                      // 팝업이 화면에서 사라진 뒤 인쇄 대화상자를 연다.
+                      requestAnimationFrame(() => window.print());
+                    }}
+                    className="flex-1 rounded-xl bg-[var(--coral)] py-2.5 font-bold text-white"
+                  >
+                    확인하고 저장하기
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="PDF 저장 취소"
+                    onClick={() => setSaveNoticeOpen(false)}
+                    className="flex-1 rounded-xl bg-[var(--surface-alt)] py-2.5 font-semibold text-[var(--dim)]"
+                  >
+                    취소
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           <p className="no-print mb-2 mt-5 text-sm font-bold text-[var(--dim)]">인쇄 미리보기 (A4 페이지별)</p>
           <ReportDocument
