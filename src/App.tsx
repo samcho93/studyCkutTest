@@ -7,6 +7,12 @@ import {
   type Submission,
   type SubmitResult,
 } from "./api";
+import {
+  onCompilerStatus,
+  preloadCompiler,
+  retryCompiler,
+  type CompilerStatus,
+} from "./compile";
 import { ALL_PROBLEMS, LEVELS, starterCode, type Level, type Problem } from "./problems";
 import { CodeEditor } from "./editor";
 import { ciciCheer, ciciPoint, ciciThink, ciciWave } from "./assets-data";
@@ -118,7 +124,17 @@ export function App() {
   const [studentId, setStudentId] = useState(() => loadLocalText(LOCAL_ID_KEY));
   const [studentScore, setStudentScore] = useState(() => loadLocalText(LOCAL_SCORE_KEY));
   const [reportError, setReportError] = useState("");
+  const [compilerStatus, setCompilerStatus] = useState<CompilerStatus>({
+    state: "loading",
+    percent: null,
+  });
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 내장 컴파일러를 백그라운드로 미리 불러온다.
+  useEffect(() => {
+    preloadCompiler();
+    return onCompilerStatus(setCompilerStatus);
+  }, []);
 
   const selected: Problem & { level: Level } =
     ALL_PROBLEMS.find((p) => p.id === selectedId) ?? ALL_PROBLEMS[0]!;
@@ -667,8 +683,27 @@ export function App() {
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 <span className="font-mono text-sm font-bold">main.c</span>
                 <span className="rounded bg-[var(--surface-alt)] px-1.5 py-0.5 text-xs text-[var(--dim)]">
-                  GCC · C17
+                  Clang · C17 · 브라우저 내장
                 </span>
+                <span className="text-xs text-[var(--dim)]" role="status">
+                  {compilerStatus.state === "ready"
+                    ? "컴파일러 준비 완료"
+                    : compilerStatus.state === "error"
+                      ? "컴파일러 로드 실패"
+                      : compilerStatus.percent !== null
+                        ? `컴파일러 준비 중 ${compilerStatus.percent}%`
+                        : "컴파일러 준비 중…"}
+                </span>
+                {compilerStatus.state === "error" && (
+                  <button
+                    type="button"
+                    aria-label="컴파일러 다시 불러오기"
+                    onClick={() => retryCompiler()}
+                    className="rounded-full bg-[var(--surface-alt)] px-2.5 py-0.5 text-xs font-semibold text-[var(--dim)]"
+                  >
+                    다시 시도
+                  </button>
+                )}
                 <span className="text-xs text-[var(--dim)]" role="status">
                   {progressData && !progressData.persisted
                     ? "이 환경에서는 기록이 저장되지 않아요"
@@ -743,11 +778,11 @@ export function App() {
                 </button>
               </div>
               <p className="mt-2 text-center text-xs text-[var(--dim)]">
-                실행·제출하면 작성한 코드와 입력값이 외부 컴파일 서비스(Wandbox)로 전송돼요.
+                실행·채점은 브라우저 내장 컴파일러로 이뤄져 코드가 외부로 전송되지 않아요.
               </p>
               {submit.isPending && (
                 <p className="mt-2 text-center text-xs text-[var(--dim)]">
-                  숨은 테스트로 채점하고 있어요. 무한 반복문이 있으면 최대 45초 걸릴 수 있어요.
+                  숨은 테스트로 채점하고 있어요. 무한 반복문이 있으면 5초 후 중단돼요.
                 </p>
               )}
 
@@ -757,7 +792,7 @@ export function App() {
               {runResult && runResult.id === selected.id && <RunPanel r={runResult.r} />}
               {(run.isError || submit.isError) && (
                 <p className="mt-3 rounded-xl bg-[var(--surface-alt)] p-3 text-sm text-[var(--coral)]" role="alert">
-                  컴파일 서비스와 통신하지 못했어요. 잠시 후 다시 시도해 주세요.
+                  내장 컴파일러를 불러오지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.
                 </p>
               )}
             </div>

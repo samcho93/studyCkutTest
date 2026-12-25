@@ -1,18 +1,18 @@
 // 정적 호스팅용 API. 공간 버전의 서버 액션(runCode/submitCode/getProgress/
 // saveDraft)과 같은 시그니처·응답 모양을 유지하되, 내부 구현만 바꿨습니다.
 //
-// - runCode: 브라우저에서 외부 컴파일 서비스 Wandbox를 직접 호출합니다
-//   (src/compile.ts). 실행 버튼을 누르면 작성한 코드와 입력값이 Wandbox로
-//   전송됩니다.
-// - submitCode: 숨은 테스트 입력으로 Wandbox에서 실행한 뒤, 출력에 공간
-//   버전과 동일한 정규화(줄 끝 공백·말미 개행 무시)를 적용해 SHA-256
-//   해시를 기대 출력 해시(src/tests-hash.ts)와 대조합니다. 기대 출력
-//   평문과 모범 답안은 이 저장소에 없습니다. 통과 개수와 첫 실패 테스트
-//   번호만 돌려줍니다.
+// - runCode/submitCode: 브라우저 내장 컴파일러(Clang/WebAssembly,
+//   src/compile.ts)로 컴파일·실행합니다. 코드와 입력값은 외부로
+//   전송되지 않습니다. 제출 채점은 한 번만 컴파일해 숨은 테스트를
+//   차례로 실행합니다.
+// - submitCode: 출력에 공간 버전과 동일한 정규화(줄 끝 공백·말미 개행
+//   무시)를 적용해 SHA-256 해시를 기대 출력 해시(src/tests-hash.ts)와
+//   대조합니다. 기대 출력 평문과 모범 답안은 이 저장소에 없습니다.
+//   통과 개수와 첫 실패 테스트 번호만 돌려줍니다.
 // - getProgress/saveDraft: 공간 버전의 뷰어별 서버 저장 대신 이 브라우저의
 //   localStorage에 저장합니다.
 
-import { runCode as wandboxRun } from "./compile";
+import { compileCode, runCompiled } from "./compile";
 import { TEST_HASHES } from "./tests-hash";
 
 export interface RunResult {
@@ -126,15 +126,39 @@ export async function sha256Hex(s: string): Promise<string> {
 
 export const api = {
   async runCode(args: { code: string; stdin: string }): Promise<RunResult> {
-    const r = await wandboxRun(args.code, args.stdin);
+    const compiled = await compileCode(args.code);
+    if (compiled.error !== null) {
+      return {
+        ok: false, didExecute: false, timedOut: false, exitCode: null,
+        stdout: "", stderr: "", compileLog: compiled.compileLog,
+        execTimeMs: null, error: compiled.error,
+      };
+    }
+    if (!compiled.ok) {
+      return {
+        ok: false, didExecute: false, timedOut: false, exitCode: null,
+        stdout: "", stderr: "", compileLog: compiled.compileLog,
+        execTimeMs: null, error: null,
+      };
+    }
+    const r = await runCompiled(args.stdin);
     return {
-      ok: r.ok,
-      didExecute: r.didExecute,
-      timedOut: r.error !== null && r.error.includes("너무 오래"),
+      ok: r.error === null && !r.timedOut && !r.trap && r.exitCode === 0,
+      didExecute: r.error === null,
+      timedOut: r.timedOut,
       exitCode: r.exitCode,
       stdout: r.stdout,
-      stderr: r.stderr,
-      compileLog: r.compileLog,
+      stderr: [
+        r.stderr,
+        r.timedOut
+          ? "(실행 시간이 5초를 넘어 중단됐어요. 무한 반복문이 없는지 확인해 보세요)"
+          : r.trap
+            ? "(프로그램이 비정상 종료됐어요. 배열 범위나 포인터를 확인해 보세요)"
+            : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      compileLog: compiled.compileLog,
       execTimeMs: r.execTimeMs,
       error: r.error,
     };
@@ -168,14 +192,25 @@ export const api = {
     let error: string | null = null;
     const testOutputs: TestOutput[] = [];
 
-    // 순차 실행 + 첫 실패에서 중단 (공간 버전과 동일).
+    // 한 번만 컴파일하고 테스트를 순차 실행 + 첫 실패에서 중단 (공간 버전과 동일).
     // 테스트별 실제 출력은 보고서용으로 수집하되, 입력·기대 출력은 담지 않는다.
-    for (let i = 0; i < tests.length; i++) {
-      const test = tests[i]!;
-      const stdin = test.input === "" ? "" : test.input + "\n";
-      const r = await wandboxRun(args.code, stdin);
-      if (r.error !== null) {
-        if (r.error.includes("너무 오래")) {
+    const compiled = await compileCode(args.code);
+    compileLog = compiled.compileLog;
+    if (compiled.error !== null) {
+      error = compiled.error;
+    } else if (!compiled.ok) {
+      firstFailed = 1;
+    } else {
+      for (let i = 0; i < tests.length; i++) {
+        const test = tests[i]!;
+        const stdin = test.input === "" ? "" : test.input + "\n";
+        const r = await runCompiled(stdin);
+        if (r.error !== null) {
+          error = r.error;
+          firstFailed = null;
+          break;
+        }
+        if (r.timedOut) {
           // 시간 초과로 중단된 테스트도 실제 출력(없을 수 있음)을 기록한다.
           testOutputs.push({
             index: i + 1,
@@ -186,34 +221,25 @@ export const api = {
             timedOut: true,
           });
           firstFailed = i + 1;
-          error = "실행 시간이 너무 오래 걸려 중단됐어요. 무한 반복문이 없는지 확인해 보세요.";
-        } else {
-          error = "컴파일 서비스(Wandbox)에 연결하지 못해 채점을 마치지 못했어요. 잠시 후 다시 제출해 주세요.";
-          firstFailed = null;
+          error = "실행 시간이 5초를 넘어 중단됐어요. 무한 반복문이 없는지 확인해 보세요.";
+          break;
         }
-        break;
+        const hash = await sha256Hex(normalize(r.stdout));
+        const passed = !r.trap && r.exitCode === 0 && hash === test.hash;
+        testOutputs.push({
+          index: i + 1,
+          passed,
+          stdout: capOutput(r.stdout),
+          stderr: capOutput(r.stderr),
+          exitCode: r.exitCode,
+          timedOut: false,
+        });
+        if (!passed) {
+          firstFailed = i + 1;
+          break;
+        }
+        passedCount++;
       }
-      if (!r.didExecute) {
-        compileLog = r.compileLog;
-        firstFailed = i + 1;
-        break;
-      }
-      const hash = await sha256Hex(normalize(r.stdout));
-      const passed = r.exitCode === 0 && hash === test.hash;
-      testOutputs.push({
-        index: i + 1,
-        passed,
-        stdout: capOutput(r.stdout),
-        stderr: capOutput(r.stderr),
-        exitCode: r.exitCode,
-        // Wandbox가 강제 종료한 경우(무한 반복문 등)를 시간 초과로 기록한다.
-        timedOut: /강제 종료|신호 .*로 종료/.test(r.stderr),
-      });
-      if (!passed) {
-        firstFailed = i + 1;
-        break;
-      }
-      passedCount++;
     }
 
     const allPassed = error === null && passedCount === tests.length;

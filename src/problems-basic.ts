@@ -49,7 +49,7 @@ export const BASIC: Problem[] = [
     desc: "char, int, long long, double 자료형이 메모리에서 몇 바이트를 차지하는지 sizeof 연산자로 확인해 출력하세요.",
     input: "입력은 없습니다.",
     output: "char, int, long long, double 순서로 크기를 한 줄씩 출력합니다. 각 줄은 \"자료형이름: 크기\" 형식입니다.",
-    constraints: "크기는 숫자로 직접 쓰지 말고 sizeof로 구하세요. sizeof의 결과는 %zu 서식으로 출력합니다.",
+    constraints: "크기는 숫자로 직접 쓰지 말고 sizeof로 구하세요. sizeof의 결과는 %zu 서식으로 출력합니다. 이 사이트의 컴파일러는 32비트 환경이라 long과 포인터는 4바이트입니다.",
     examples: [{ input: "", output: "char: 1\nint: 4\nlong long: 8\ndouble: 8" }],
     inc: ["stdio.h"],
     hints: [
