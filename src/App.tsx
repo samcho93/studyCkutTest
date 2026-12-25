@@ -17,13 +17,14 @@ const LEVEL_COLOR: Record<Level, string> = {
   adv: "var(--coral)",
 };
 
-// 보고서용 제출 기록·작성 코드·이름·학번은 이 브라우저의 localStorage에만
-// 저장한다 (공간 버전과 같은 키). 진행 기록(studyCkutTest-progress-v1)과는
-// 별도 키라 기존 기록과 충돌하지 않는다.
+// 보고서용 제출 기록·작성 코드·이름·학번·점수는 이 브라우저의
+// localStorage에만 저장한다 (공간 버전과 같은 키). 진행 기록
+// (studyCkutTest-progress-v1)과는 별도 키라 기존 기록과 충돌하지 않는다.
 const LOCAL_SUBS_KEY = "c-problem-report-submissions";
 const LOCAL_DRAFTS_KEY = "c-problem-drafts";
 const LOCAL_NAME_KEY = "c-problem-report-name";
 const LOCAL_ID_KEY = "c-problem-report-student-id";
+const LOCAL_SCORE_KEY = "c-problem-report-score";
 
 function loadLocalSubmissions(): Record<string, Submission> {
   try {
@@ -115,6 +116,7 @@ export function App() {
   const [localDrafts] = useState<Record<string, string>>(loadLocalDrafts);
   const [studentName, setStudentName] = useState(() => loadLocalText(LOCAL_NAME_KEY));
   const [studentId, setStudentId] = useState(() => loadLocalText(LOCAL_ID_KEY));
+  const [studentScore, setStudentScore] = useState(() => loadLocalText(LOCAL_SCORE_KEY));
   const [reportError, setReportError] = useState("");
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -278,7 +280,7 @@ export function App() {
               </button>
             </div>
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <div className="mt-4 grid gap-3 sm:grid-cols-3">
               <div>
                 <label htmlFor="report-name" className="text-sm font-bold">
                   이름
@@ -310,6 +312,23 @@ export function App() {
                     saveLocalText(LOCAL_ID_KEY, e.target.value);
                   }}
                   placeholder="학번을 입력하세요"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div>
+                <label htmlFor="report-score" className="text-sm font-bold">
+                  점수 (선택)
+                </label>
+                <input
+                  id="report-score"
+                  aria-label="점수 (선택)"
+                  value={studentScore}
+                  maxLength={30}
+                  onChange={(e) => {
+                    setStudentScore(e.target.value);
+                    saveLocalText(LOCAL_SCORE_KEY, e.target.value);
+                  }}
+                  placeholder="점수를 입력하세요"
                   className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent)]"
                 />
               </div>
@@ -375,7 +394,12 @@ export function App() {
           </section>
 
           <p className="no-print mb-2 mt-5 text-sm font-bold text-[var(--dim)]">인쇄 미리보기 (A4 페이지별)</p>
-          <ReportDocument name={studentName} studentId={studentId} items={submissions} />
+          <ReportDocument
+            name={studentName}
+            studentId={studentId}
+            score={studentScore}
+            items={submissions}
+          />
         </main>
       </div>
     );
@@ -919,6 +943,7 @@ function preBlocks(
 function buildReportBlocks(
   name: string,
   studentId: string,
+  score: string,
   items: { problem: Problem & { level: Level }; submission: Submission }[],
 ): ReportBlock[] {
   const passedCount = items.filter((i) => i.submission.allPassed).length;
@@ -926,23 +951,51 @@ function buildReportBlocks(
   const cell = "border border-[#c9d4d9] px-2 py-1.5 text-left align-top";
   const blocks: ReportBlock[] = [];
 
-  // 첫 시트: 제목·이름·학번·요약표
+  // 첫 시트: 제목·이름·학번·점수·요약표
   blocks.push({
     key: "cover-head",
     node: (
       <section className="report-cover">
         <h1 className="text-center text-2xl font-bold">C언어 문제 풀이 보고서</h1>
-        <table className="mt-8 w-full border-collapse text-sm">
+        <table className="mt-8 w-full table-fixed border-collapse text-sm">
+          <colgroup>
+            <col style={{ width: "16%" }} />
+            <col style={{ width: "36%" }} />
+            <col style={{ width: "16%" }} />
+            <col style={{ width: "32%" }} />
+          </colgroup>
           <tbody>
             <tr>
-              <th className={`${cell} w-28 bg-[#eef4f3]`}>이름</th>
+              <th className={`${cell} bg-[#eef4f3]`}>이름</th>
               <td className={cell}>{name.trim() || "(미입력)"}</td>
-              <th className={`${cell} w-28 bg-[#eef4f3]`}>학번</th>
-              <td className={cell}>{studentId.trim() || "(미입력)"}</td>
-            </tr>
-            <tr>
               <th className={`${cell} bg-[#eef4f3]`}>출력 날짜</th>
               <td className={cell}>{today}</td>
+            </tr>
+            <tr>
+              <th className={`${cell} bg-[#eef4f3]`}>학번</th>
+              <td className={cell}>{studentId.trim() || "(미입력)"}</td>
+              {/* 점수 영역은 학번/제출·통과 항목 오른쪽에 두 열 너비·두 행
+                  높이로 두고, 경계선으로 구분되는 타이틀 칸과 값 칸으로
+                  나눈다. 타이틀 칸은 다른 타이틀 칸과 같은 바탕색에 왼쪽·
+                  세로 중간 정렬이고, 값 칸은 바탕색 없이 큰 글씨로 표시한다.
+                  점수는 선택 입력이라 비워 두면 같은 크기의 빈칸으로 출력해
+                  인쇄 후 손으로 적을 수 있게 한다. */}
+              <th
+                className="border border-[#c9d4d9] bg-[#eef4f3] px-2 py-1.5 text-left align-middle"
+                rowSpan={2}
+              >
+                점수
+              </th>
+              <td
+                className="h-24 border border-[#c9d4d9] bg-transparent px-2 py-1.5 text-center align-middle"
+                rowSpan={2}
+              >
+                <span className="text-4xl font-bold leading-none">
+                  {score.trim() || "\u00A0"}
+                </span>
+              </td>
+            </tr>
+            <tr>
               <th className={`${cell} bg-[#eef4f3]`}>제출 / 통과</th>
               <td className={cell}>
                 {items.length}문제 제출 · {passedCount}문제 통과
@@ -1176,13 +1229,18 @@ function packReportSheets(blocks: ReportBlock[], heights: number[]): number[][] 
 function ReportDocument({
   name,
   studentId,
+  score,
   items,
 }: {
   name: string;
   studentId: string;
+  score: string;
   items: { problem: Problem & { level: Level }; submission: Submission }[];
 }) {
-  const blocks = useMemo(() => buildReportBlocks(name, studentId, items), [name, studentId, items]);
+  const blocks = useMemo(
+    () => buildReportBlocks(name, studentId, score, items),
+    [name, studentId, score, items],
+  );
   // 측정 전 초기 배치: 문제마다 새 시트 (측정 후 실제 높이로 다시 나눈다).
   const [sheets, setSheets] = useState<number[][]>(() => packReportSheets(blocks, blocks.map(() => 0)));
   const measurerRef = useRef<HTMLDivElement | null>(null);
