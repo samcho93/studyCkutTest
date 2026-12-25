@@ -81,30 +81,110 @@
 .tok-pre { color: #c3a6ff; }
 .tok-fn { color: #8ecdf0; }
 
-/* 보고서 인쇄: 보고서 문서(.report-doc)만 출력하고, 문제마다 새 페이지에서 시작.
+/* 보고서 미리보기: A4 시트(210×297mm) 단위로 나눠 보여 준다.
+   블록 높이를 인쇄 본문 폭 182mm로 실측해 시트에 배치하므로
+   미리보기 시트 수와 PDF 페이지 수가 일치한다(App.tsx의 ReportDocument).
    'PDF로 저장하기'는 window.print()로 인쇄 대화상자를 열어 PDF 저장을 선택하게 한다. */
+.report-sheets {
+  overflow-x: auto;
+  padding: 4px 4px 16px;
+}
+.report-sheet {
+  position: relative;
+  box-sizing: border-box;
+  width: 210mm;
+  height: 297mm;
+  margin: 0 auto 24px;
+  padding: 14mm;
+  overflow: hidden;
+  background: #fff;
+  color: #1c2428;
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 24px rgba(38, 50, 56, 0.18);
+}
+.report-sheet:last-child {
+  margin-bottom: 0;
+}
+.report-sheet-body {
+  height: 261mm;
+  overflow: hidden;
+}
+.report-sheet-footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 8mm;
+  text-align: center;
+  font-size: 11px;
+  color: #55636a;
+}
+/* 블록 내부 여백이 측정 높이 밖으로 새지 않게 한다. */
+.report-block {
+  display: flow-root;
+}
+/* 높이 측정용 숨은 사본 (화면·인쇄 모두 보이지 않음) */
+.report-measurer {
+  position: absolute;
+  left: -10000px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 @media print {
   @page {
+    size: A4;
     margin: 14mm;
+  }
+  /* 화면용 고정 높이·스크롤·fixed가 인쇄를 1페이지로 자르지 않게
+     보고서 조상 전체를 풀어 시트가 페이지 단위로 흐르게 한다. */
+  html,
+  body,
+  #root,
+  .report-page,
+  .report-main,
+  .report-doc {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    position: static !important;
+    transform: none !important;
   }
   body {
     background: #fff !important;
   }
-  .no-print {
-    display: none !important;
-  }
-  .report-doc {
-    border: none !important;
-    border-radius: 0 !important;
-    box-shadow: none !important;
+  .report-main {
     max-width: none !important;
+    margin: 0 !important;
     padding: 0 !important;
   }
-  .report-problem {
-    break-before: page;
-    border-top: none !important;
-    margin-top: 0 !important;
-    padding-top: 0 !important;
+  .no-print,
+  .report-measurer {
+    display: none !important;
+  }
+  .report-sheets {
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+  /* 시트 한 장 = PDF 한 페이지. 여백은 @page가 담당하므로 시트 패딩은 없앤다. */
+  .report-sheet {
+    width: auto;
+    height: 268mm;
+    margin: 0;
+    padding: 0;
+    border: none;
+    box-shadow: none;
+    overflow: hidden;
+    break-after: page;
+    page-break-after: always;
+  }
+  .report-sheet:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+  .report-sheet-footer {
+    bottom: 0;
   }
   .report-doc pre {
     overflow: visible !important;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type LastRun,
@@ -260,8 +260,8 @@ export function App() {
   if (view === "report") {
     const passedSubmissions = submissions.filter((s) => s.submission.allPassed).length;
     return (
-      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-        <main className="mx-auto max-w-[900px] px-3 pb-10 pt-3 print:max-w-none print:p-0 sm:px-5">
+      <div className="report-page min-h-screen bg-[var(--bg)] text-[var(--text)]">
+        <main className="report-main mx-auto max-w-[900px] px-3 pb-10 pt-3 sm:px-5">
           <section className="no-print rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-xl font-bold">보고서 출력</h1>
@@ -374,7 +374,7 @@ export function App() {
             </p>
           </section>
 
-          <p className="no-print mb-2 mt-5 text-sm font-bold text-[var(--dim)]">인쇄 미리보기</p>
+          <p className="no-print mb-2 mt-5 text-sm font-bold text-[var(--dim)]">인쇄 미리보기 (A4 페이지별)</p>
           <ReportDocument name={studentName} studentId={studentId} items={submissions} />
         </main>
       </div>
@@ -860,21 +860,76 @@ function ReportHeading({ children }: { children: string }) {
   return <h3 className="mb-1 mt-5 text-[15px] font-bold text-[#0f766e]">{children}</h3>;
 }
 
-function ReportDocument({
-  name,
-  studentId,
-  items,
-}: {
-  name: string;
-  studentId: string;
-  items: { problem: Problem & { level: Level }; submission: Submission }[];
-}) {
+type ReportBlock = {
+  key: string;
+  node: React.ReactNode;
+  /** 이 블록은 항상 새 시트에서 시작한다 (문제별 구분). */
+  forceNewSheet?: boolean;
+  /** 다음 블록과 같은 시트에 두려고 한다 (제목이 페이지 끝에 홀로 남지 않게). */
+  keepWithNext?: boolean;
+};
+
+// A4(210×297mm)에서 인쇄 여백 14mm를 뺀 본문 폭 182mm로 블록 높이를
+// 실측해 시트에 배치한다. 시트 본문 높이는 269mm에서 페이지 번호 영역과
+// 측정 오차 여유를 뺀 값을 쓴다.
+const REPORT_CONTENT_WIDTH_MM = 182;
+const REPORT_USABLE_HEIGHT_MM = 257;
+const MM_PX = 96 / 25.4;
+
+/** 긴 코드·출력을 시트 경계에서 이어 붙일 수 있게 줄 단위 덩어리로 나눈다. */
+function chunkPreText(text: string, maxRows = 30): string[] {
+  if (text === "") return [""];
+  const chunks: string[] = [];
+  let current: string[] = [];
+  let rows = 0;
+  for (const line of text.split("\n")) {
+    // 본문 폭에서 한 줄에 들어가는 대략적인 문자 수로 감김 행 수를 추정한다.
+    const lineRows = Math.max(1, Math.ceil(line.length / 88));
+    if (current.length > 0 && rows + lineRows > maxRows) {
+      chunks.push(current.join("\n"));
+      current = [];
+      rows = 0;
+    }
+    current.push(line);
+    rows += lineRows;
+  }
+  if (current.length > 0) chunks.push(current.join("\n"));
+  return chunks;
+}
+
+function preBlocks(
+  keyPrefix: string,
+  text: string,
+  empty: string,
+  continuationLabel?: string,
+): ReportBlock[] {
+  return chunkPreText(text).map((chunk, i) => ({
+    key: `${keyPrefix}-${i}`,
+    node: (
+      <div className={i > 0 ? "mt-2" : undefined}>
+        {i > 0 && continuationLabel && (
+          <p className="mb-1 text-xs font-bold text-[#55636a]">{continuationLabel}</p>
+        )}
+        <ReportPre text={chunk} empty={empty} />
+      </div>
+    ),
+  }));
+}
+
+function buildReportBlocks(
+  name: string,
+  studentId: string,
+  items: { problem: Problem & { level: Level }; submission: Submission }[],
+): ReportBlock[] {
   const passedCount = items.filter((i) => i.submission.allPassed).length;
   const today = new Intl.DateTimeFormat("ko-KR", { dateStyle: "long" }).format(new Date());
   const cell = "border border-[#c9d4d9] px-2 py-1.5 text-left align-top";
-  return (
-    <article className="report-doc mx-auto max-w-[820px] rounded-2xl border border-[var(--border)] bg-white p-6 text-[#1c2428] shadow-sm sm:p-10">
-      {/* 첫 장: 제목·이름·학번·요약 */}
+  const blocks: ReportBlock[] = [];
+
+  // 첫 시트: 제목·이름·학번·요약표
+  blocks.push({
+    key: "cover-head",
+    node: (
       <section className="report-cover">
         <h1 className="text-center text-2xl font-bold">C언어 문제 풀이 보고서</h1>
         <table className="mt-8 w-full border-collapse text-sm">
@@ -895,50 +950,73 @@ function ReportDocument({
             </tr>
           </tbody>
         </table>
-
-        <h2 className="mb-2 mt-8 text-base font-bold">제출 문제 요약</h2>
-        <table className="w-full border-collapse text-sm">
-          <thead>
-            <tr className="bg-[#eef4f3]">
-              <th className={cell}>번호</th>
-              <th className={cell}>단계</th>
-              <th className={cell}>문제</th>
-              <th className={cell}>채점 결과</th>
-              <th className={cell}>제출 시각</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map(({ problem, submission }, i) => (
-              <tr key={problem.id}>
-                <td className={cell}>{i + 1}</td>
-                <td className={cell}>{LEVELS.find((l) => l.key === problem.level)?.label}</td>
-                <td className={cell}>
-                  {problem.id} · {problem.title}
-                </td>
-                <td className={cell}>
-                  테스트 {submission.passedCount}/{submission.totalCount} 통과
-                  {submission.allPassed ? " (통과)" : " (미통과)"}
-                </td>
-                <td className={cell}>{fmtDateTime(submission.submittedAt)}</td>
-              </tr>
-            ))}
-            {items.length === 0 && (
-              <tr>
-                <td className={cell} colSpan={5}>
-                  제출한 문제가 없습니다.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
       </section>
+    ),
+  });
 
-      {/* 문제별 섹션: 인쇄 시 문제마다 새 페이지 */}
-      {items.map(({ problem, submission }) => (
-        <section
-          key={problem.id}
-          className="report-problem mt-10 border-t-2 border-[#0f766e] pt-6"
-        >
+  const summaryRowChunks: (typeof items)[] = [];
+  for (let i = 0; i < items.length; i += 14) summaryRowChunks.push(items.slice(i, i + 14));
+  if (summaryRowChunks.length === 0) summaryRowChunks.push([]);
+  summaryRowChunks.forEach((rows, chunkIndex) => {
+    blocks.push({
+      key: `summary-${chunkIndex}`,
+      node: (
+        <div>
+          {chunkIndex === 0 && <h2 className="mb-2 mt-8 text-base font-bold">제출 문제 요약</h2>}
+          <table className="w-full table-fixed border-collapse text-sm">
+            <colgroup>
+              <col style={{ width: "10%" }} />
+              <col style={{ width: "12%" }} />
+              <col style={{ width: "34%" }} />
+              <col style={{ width: "20%" }} />
+              <col style={{ width: "24%" }} />
+            </colgroup>
+            <thead>
+              <tr className="bg-[#eef4f3]">
+                <th className={cell}>번호</th>
+                <th className={cell}>단계</th>
+                <th className={cell}>문제</th>
+                <th className={cell}>채점 결과</th>
+                <th className={cell}>제출 시각</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(({ problem, submission }, i) => (
+                <tr key={problem.id}>
+                  <td className={cell}>{chunkIndex * 14 + i + 1}</td>
+                  <td className={cell}>{LEVELS.find((l) => l.key === problem.level)?.label}</td>
+                  <td className={cell}>
+                    {problem.id} · {problem.title}
+                  </td>
+                  <td className={cell}>
+                    테스트 {submission.passedCount}/{submission.totalCount} 통과
+                    {submission.allPassed ? " (통과)" : " (미통과)"}
+                  </td>
+                  <td className={cell}>{fmtDateTime(submission.submittedAt)}</td>
+                </tr>
+              ))}
+              {rows.length === 0 && (
+                <tr>
+                  <td className={cell} colSpan={5}>
+                    제출한 문제가 없습니다.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      ),
+    });
+  });
+
+  // 문제별 섹션: 문제마다 새 시트에서 시작하고, 긴 내용은 다음 시트로 이어진다.
+  for (const { problem, submission } of items) {
+    blocks.push({
+      key: `${problem.id}-head`,
+      forceNewSheet: true,
+      keepWithNext: true,
+      node: (
+        <section className="report-problem">
           <p className="text-xs font-bold text-[#0f766e]">
             {LEVELS.find((l) => l.key === problem.level)?.label} · {problem.tags.join(" · ")}
           </p>
@@ -953,103 +1031,273 @@ function ReportDocument({
               ? ` (${submission.firstFailed}번 테스트에서 실패)`
               : ""}
           </p>
+        </section>
+      ),
+    });
 
-          <ReportHeading>문제</ReportHeading>
-          <p className="whitespace-pre-line text-sm leading-relaxed">{problem.desc}</p>
-          <ReportHeading>입력 형식</ReportHeading>
-          <p className="whitespace-pre-line text-sm leading-relaxed">{problem.input}</p>
-          <ReportHeading>출력 형식</ReportHeading>
-          <p className="whitespace-pre-line text-sm leading-relaxed">{problem.output}</p>
-          <ReportHeading>제한 조건</ReportHeading>
-          <p className="whitespace-pre-line text-sm leading-relaxed">{problem.constraints}</p>
+    const textSection = (key: string, heading: string, text: string) =>
+      blocks.push({
+        key: `${problem.id}-${key}`,
+        node: (
+          <div>
+            <ReportHeading>{heading}</ReportHeading>
+            <p className="whitespace-pre-line text-sm leading-relaxed">{text}</p>
+          </div>
+        ),
+      });
+    textSection("desc", "문제", problem.desc);
+    textSection("input", "입력 형식", problem.input);
+    textSection("output", "출력 형식", problem.output);
+    textSection("constraints", "제한 조건", problem.constraints);
 
-          {problem.examples.map((ex, i) => (
-            <div key={i}>
-              <ReportHeading>
-                {problem.examples.length > 1 ? `예제 ${i + 1}` : "예제"}
-              </ReportHeading>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <div>
-                  <p className="mb-1 text-xs font-bold text-[#55636a]">예제 입력</p>
-                  <ReportPre text={ex.input} empty="(입력 없음)" />
-                </div>
-                <div>
-                  <p className="mb-1 text-xs font-bold text-[#55636a]">예제 출력</p>
-                  <ReportPre text={ex.output} empty="(출력 없음)" />
-                </div>
+    problem.examples.forEach((ex, i) => {
+      blocks.push({
+        key: `${problem.id}-example-${i}`,
+        node: (
+          <div>
+            <ReportHeading>
+              {problem.examples.length > 1 ? `예제 ${i + 1}` : "예제"}
+            </ReportHeading>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <p className="mb-1 text-xs font-bold text-[#55636a]">예제 입력</p>
+                <ReportPre text={ex.input} empty="(입력 없음)" />
+              </div>
+              <div>
+                <p className="mb-1 text-xs font-bold text-[#55636a]">예제 출력</p>
+                <ReportPre text={ex.output} empty="(출력 없음)" />
               </div>
             </div>
-          ))}
+          </div>
+        ),
+      });
+    });
 
-          <ReportHeading>정답 풀이 (제출한 코드)</ReportHeading>
-          <ReportPre text={submission.code} empty="(코드 없음)" />
+    blocks.push({
+      key: `${problem.id}-code-heading`,
+      keepWithNext: true,
+      node: <ReportHeading>정답 풀이 (제출한 코드)</ReportHeading>,
+    });
+    blocks.push(
+      ...preBlocks(`${problem.id}-code`, submission.code, "(코드 없음)", "정답 풀이 (계속)"),
+    );
 
+    blocks.push({
+      key: `${problem.id}-result-heading`,
+      keepWithNext: true,
+      node: (
+        <div>
           <ReportHeading>실행 결과</ReportHeading>
           <p className="text-sm leading-relaxed">
             채점 테스트 {submission.passedCount}/{submission.totalCount} 통과 ·{" "}
             {submission.allPassed ? "통과" : "미통과"}
           </p>
-          {submission.compileLog && (
-            <div className="mt-2">
-              <p className="mb-1 text-xs font-bold text-[#b3401f]">컴파일 메시지</p>
-              <ReportPre text={submission.compileLog} empty="" />
-            </div>
-          )}
-          {submission.testOutputs.map((t) => (
-            <div key={t.index} className="mt-3">
-              <p className="mb-1 text-sm font-bold">
-                테스트 {t.index} — {t.passed ? "통과" : "실패"}
-                {t.timedOut ? " (실행 시간 초과)" : ""}
-                {t.exitCode !== null && t.exitCode !== 0 ? ` · 종료 코드 ${t.exitCode}` : ""}
-              </p>
-              <p className="mb-1 text-xs font-bold text-[#55636a]">실제 출력</p>
-              <ReportPre text={t.stdout} empty="(출력 없음)" />
-              {t.stderr.trim() !== "" && (
-                <div className="mt-1">
-                  <p className="mb-1 text-xs font-bold text-[#b3401f]">표준 오류</p>
-                  <ReportPre text={t.stderr} empty="" />
-                </div>
-              )}
-            </div>
-          ))}
-          {submission.testOutputs.length === 0 && !submission.compileLog && (
-            <p className="mt-2 text-sm text-[#55636a]">기록된 테스트 출력이 없습니다.</p>
-          )}
-          {!submission.allPassed && submission.testOutputs.length > 0 && (
-            <p className="mt-2 text-xs text-[#55636a]">
-              채점은 첫 번째로 실패한 테스트에서 중단되어, 이후 테스트의 출력은 기록되지
-              않았습니다.
-            </p>
-          )}
+        </div>
+      ),
+    });
 
-          {submission.lastRun && (
-            <div className="mt-4">
-              <p className="mb-1 text-sm font-bold">마지막 실행 (제출 전 실행 버튼)</p>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <div>
-                  <p className="mb-1 text-xs font-bold text-[#55636a]">표준 입력</p>
-                  <ReportPre text={submission.lastRun.stdin} empty="(입력 없음)" />
+    if (submission.compileLog) {
+      blocks.push({
+        key: `${problem.id}-compile-label`,
+        keepWithNext: true,
+        node: <p className="mb-1 mt-2 text-xs font-bold text-[#b3401f]">컴파일 메시지</p>,
+      });
+      blocks.push(
+        ...preBlocks(`${problem.id}-compile`, submission.compileLog, "", "컴파일 메시지 (계속)"),
+      );
+    }
+
+    for (const t of submission.testOutputs) {
+      blocks.push({
+        key: `${problem.id}-test-${t.index}-label`,
+        keepWithNext: true,
+        node: (
+          <div className="mt-3">
+            <p className="mb-1 text-sm font-bold">
+              테스트 {t.index} — {t.passed ? "통과" : "실패"}
+              {t.timedOut ? " (실행 시간 초과)" : ""}
+              {t.exitCode !== null && t.exitCode !== 0 ? ` · 종료 코드 ${t.exitCode}` : ""}
+            </p>
+            <p className="mb-1 text-xs font-bold text-[#55636a]">실제 출력</p>
+          </div>
+        ),
+      });
+      blocks.push(
+        ...preBlocks(
+          `${problem.id}-test-${t.index}-stdout`,
+          t.stdout,
+          "(출력 없음)",
+          `테스트 ${t.index} 실제 출력 (계속)`,
+        ),
+      );
+      if (t.stderr.trim() !== "") {
+        blocks.push({
+          key: `${problem.id}-test-${t.index}-stderr-label`,
+          keepWithNext: true,
+          node: <p className="mb-1 mt-1 text-xs font-bold text-[#b3401f]">표준 오류</p>,
+        });
+        blocks.push(
+          ...preBlocks(`${problem.id}-test-${t.index}-stderr`, t.stderr, "", "표준 오류 (계속)"),
+        );
+      }
+    }
+    if (submission.testOutputs.length === 0 && !submission.compileLog) {
+      blocks.push({
+        key: `${problem.id}-no-output`,
+        node: <p className="mt-2 text-sm text-[#55636a]">기록된 테스트 출력이 없습니다.</p>,
+      });
+    }
+    if (!submission.allPassed && submission.testOutputs.length > 0) {
+      blocks.push({
+        key: `${problem.id}-stopped-note`,
+        node: (
+          <p className="mt-2 text-xs text-[#55636a]">
+            채점은 첫 번째로 실패한 테스트에서 중단되어, 이후 테스트의 출력은 기록되지
+            않았습니다.
+          </p>
+        ),
+      });
+    }
+
+    if (submission.lastRun) {
+      const lastRun = submission.lastRun;
+      blocks.push({
+        key: `${problem.id}-lastrun-heading`,
+        keepWithNext: true,
+        node: <p className="mb-1 mt-4 text-sm font-bold">마지막 실행 (제출 전 실행 버튼)</p>,
+      });
+      blocks.push({
+        key: `${problem.id}-lastrun-stdin-label`,
+        keepWithNext: true,
+        node: <p className="mb-1 text-xs font-bold text-[#55636a]">표준 입력</p>,
+      });
+      blocks.push(
+        ...preBlocks(`${problem.id}-lastrun-stdin`, lastRun.stdin, "(입력 없음)", "표준 입력 (계속)"),
+      );
+      blocks.push({
+        key: `${problem.id}-lastrun-stdout-label`,
+        keepWithNext: true,
+        node: (
+          <p className="mb-1 mt-2 text-xs font-bold text-[#55636a]">
+            출력
+            {lastRun.exitCode !== null ? ` · 종료 코드 ${lastRun.exitCode}` : ""}
+          </p>
+        ),
+      });
+      blocks.push(
+        ...preBlocks(`${problem.id}-lastrun-stdout`, lastRun.stdout, "(출력 없음)", "출력 (계속)"),
+      );
+      if (lastRun.stderr.trim() !== "") {
+        blocks.push({
+          key: `${problem.id}-lastrun-stderr-label`,
+          keepWithNext: true,
+          node: <p className="mb-1 mt-1 text-xs font-bold text-[#b3401f]">표준 오류</p>,
+        });
+        blocks.push(
+          ...preBlocks(`${problem.id}-lastrun-stderr`, lastRun.stderr, "", "표준 오류 (계속)"),
+        );
+      }
+    }
+  }
+
+  return blocks;
+}
+
+/** 블록 높이 실측값으로 A4 시트 배치를 계산한다. */
+function packReportSheets(blocks: ReportBlock[], heights: number[]): number[][] {
+  const usable = REPORT_USABLE_HEIGHT_MM * MM_PX;
+  const sheets: number[][] = [];
+  let current: number[] = [];
+  let remaining = usable;
+  const startNewSheet = () => {
+    if (current.length > 0) sheets.push(current);
+    current = [];
+    remaining = usable;
+  };
+  blocks.forEach((block, i) => {
+    const h = heights[i] ?? 0;
+    if (block.forceNewSheet && current.length > 0) startNewSheet();
+    const nextH = block.keepWithNext ? (heights[i + 1] ?? 0) : 0;
+    if (current.length > 0 && h + nextH > remaining) startNewSheet();
+    current.push(i);
+    remaining -= h;
+  });
+  if (current.length > 0) sheets.push(current);
+  return sheets.length > 0 ? sheets : [[]];
+}
+
+function ReportDocument({
+  name,
+  studentId,
+  items,
+}: {
+  name: string;
+  studentId: string;
+  items: { problem: Problem & { level: Level }; submission: Submission }[];
+}) {
+  const blocks = useMemo(() => buildReportBlocks(name, studentId, items), [name, studentId, items]);
+  // 측정 전 초기 배치: 문제마다 새 시트 (측정 후 실제 높이로 다시 나눈다).
+  const [sheets, setSheets] = useState<number[][]>(() => packReportSheets(blocks, blocks.map(() => 0)));
+  const measurerRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const root = measurerRef.current;
+      if (!root) return;
+      const heights = blocks.map((_, i) => {
+        const el = root.querySelector<HTMLElement>(`[data-report-block="${i}"]`);
+        return el ? el.getBoundingClientRect().height : 0;
+      });
+      if (!heights.some((h) => h > 0)) return;
+      const next = packReportSheets(blocks, heights);
+      setSheets((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    };
+    measure();
+    let cancelled = false;
+    // 웹폰트 적용 후 높이가 달라질 수 있어 한 번 더 측정한다.
+    document.fonts?.ready.then(() => {
+      if (!cancelled) measure();
+    }).catch(() => {});
+    const timer = setTimeout(measure, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [blocks]);
+
+  return (
+    <article className="report-doc" data-sheet-count={sheets.length}>
+      {/* 높이 측정용 숨은 사본: 인쇄 본문 폭(182mm)으로 렌더링해 잰다. */}
+      <div
+        ref={measurerRef}
+        aria-hidden="true"
+        className="report-measurer"
+        style={{ width: `${REPORT_CONTENT_WIDTH_MM}mm` }}
+      >
+        {blocks.map((block, i) => (
+          <div key={block.key} data-report-block={i} className="report-block">
+            {block.node}
+          </div>
+        ))}
+      </div>
+
+      {/* A4 시트 단위 미리보기: 인쇄 시 시트 한 장이 PDF 한 페이지가 된다. */}
+      <div className="report-sheets">
+        {sheets.map((sheet, sheetIndex) => (
+          <section key={sheetIndex} className="report-sheet" data-report-sheet={sheetIndex + 1}>
+            <div className="report-sheet-body">
+              {sheet.map((blockIndex) => (
+                <div key={blocks[blockIndex]!.key} className="report-block">
+                  {blocks[blockIndex]!.node}
                 </div>
-                <div>
-                  <p className="mb-1 text-xs font-bold text-[#55636a]">
-                    출력
-                    {submission.lastRun.exitCode !== null
-                      ? ` · 종료 코드 ${submission.lastRun.exitCode}`
-                      : ""}
-                  </p>
-                  <ReportPre text={submission.lastRun.stdout} empty="(출력 없음)" />
-                </div>
-              </div>
-              {submission.lastRun.stderr.trim() !== "" && (
-                <div className="mt-1">
-                  <p className="mb-1 text-xs font-bold text-[#b3401f]">표준 오류</p>
-                  <ReportPre text={submission.lastRun.stderr} empty="" />
-                </div>
-              )}
+              ))}
             </div>
-          )}
-        </section>
-      ))}
+            <footer className="report-sheet-footer">
+              {sheetIndex + 1} / {sheets.length}
+            </footer>
+          </section>
+        ))}
+      </div>
     </article>
   );
 }
